@@ -2,6 +2,9 @@ import AppKit
 import Carbon
 import Combine
 import SwiftUI
+import os
+
+let overlayLog = Logger(subsystem: "com.local.claude-overlay", category: "overlay")
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -27,12 +30,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trackFrontmostApp()
         LaunchAtLogin.applyDefault()
         store.warmUp()
-        showOverlay()
+        showOverlay("launch")
     }
 
     /// Clicking the Dock icon (or opening the app again) brings the overlay up.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showOverlay()
+        showOverlay("reopen (Dock icon / app opened again)")
         return false
     }
 
@@ -48,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onEscape = { [weak self] in self?.hideOverlay() }
         panel.onPasteImage = { [weak self] image in self?.store.addImage(image, label: "Pasted image") }
 
-        store.showOverlay = { [weak self] in self?.showOverlay() }
+        store.showOverlay = { [weak self] in self?.showOverlay("store (quote / screenshot / pen)") }
         store.hideOverlay = { [weak self] in self?.hideOverlay() }
         store.openSettings = { [weak self] in self?.openSettings() }
         store.setOverlayHiddenTemporarily = { [weak self] hidden in self?.setTemporarilyHidden(hidden) }
@@ -93,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let actions = CompanionActions(
             resized: { [weak self] size in self?.fit(self?.companionWindow, to: size) },
             drag: { [weak self] ended in self?.dragCompanion(ended: ended) },
-            avatarTapped: { [weak self] in self?.toggleBar() },
+            avatarTapped: { [weak self] in overlayLog.notice("avatar tapped"); self?.toggleBar() },
             hideCompanion: { [weak self] in
                 self?.companionWindow.orderOut(nil); self?.barWindow.orderOut(nil); self?.bubbleWindow.orderOut(nil)
             }
@@ -132,7 +135,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Also makes the transparent parts of the companion click-through, so clicks there reach
         // the app underneath (e.g. a video's full-screen button) instead of the avatar.
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateCompanionHitTesting() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateCompanionHitTesting()
+                self.fullScreenTick += 1
+                if self.fullScreenTick % 6 == 0 { self.checkFullScreen() }
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                overlayLog.notice("active space changed")
+                self?.checkFullScreen()
+            }
         }
         // Scroll over the companion to resize it.
         NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
@@ -241,6 +257,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ended { barDragStart = nil }
     }
 
+    // MARK: Full-screen apps
+
+    private var hiddenForFullScreen = false
+    private var summonedInFullScreen = false
+    private var companionVisibleBeforeFullScreen = false
+    private var fullScreenTick = 0
+
+    /// Hide the companion (and its bubble / prompt bar) while the frontmost app is full screen,
+    /// restore it afterwards. Summoning the overlay with a shortcut still works in full screen.
+    private func checkFullScreen() {
+        let enabled = Prefs.d.object(forKey: "hideInFullScreen") as? Bool ?? true
+        let fullScreen = enabled && store.mode == .companion && frontAppIsFullScreen()
+        if fullScreen && !hiddenForFullScreen {
+            hiddenForFullScreen = true
+            summonedInFullScreen = false
+            companionVisibleBeforeFullScreen = companionWindow.isVisible
+            overlayLog.notice("full screen detected – hiding companion")
+            [companionWindow, bubbleWindow, barWindow].forEach { $0?.orderOut(nil) }
+        } else if fullScreen && !summonedInFullScreen {
+            // Something re-showed them without the user asking: hide again (and log it).
+            for w in [companionWindow, bubbleWindow, barWindow] where w?.isVisible == true {
+                overlayLog.notice("window re-appeared in full screen – hiding again")
+                w?.orderOut(nil)
+            }
+        } else if !fullScreen && hiddenForFullScreen {
+            hiddenForFullScreen = false
+            summonedInFullScreen = false
+            overlayLog.notice("left full screen – restoring companion")
+            if companionVisibleBeforeFullScreen && store.mode == .companion {
+                companionWindow.orderFrontRegardless()
+                scheduleRefit()
+            }
+        }
+    }
+
+    /// Is the frontmost (other) app in full screen?
+    /// Asks Accessibility for the focused window's AXFullScreen flag (exact, works with the notch);
+    /// falls back to comparing window size with the screen when Accessibility isn't granted.
+    private func frontAppIsFullScreen() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
+
+        if AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(front.processIdentifier)
+            var win: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success,
+               let win, CFGetTypeID(win) == AXUIElementGetTypeID() {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(win as! AXUIElement, "AXFullScreen" as CFString, &value) == .success,
+                   let isFull = value as? Bool {
+                    return isFull
+                }
+            }
+        }
+
+        // Fallback: a window spanning the full width and reaching from the bottom edge to at most
+        // the notch / menu-bar height below the top.
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return false }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        for w in list {
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid == front.processIdentifier,
+                  (w[kCGWindowLayer as String] as? Int) == 0,
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict) else { continue }
+            for screen in NSScreen.screens {
+                let f = CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY,
+                               width: screen.frame.width, height: screen.frame.height)
+                let topInset = max(screen.safeAreaInsets.top, 0) + 2
+                if abs(rect.minX - f.minX) < 2, abs(rect.width - f.width) < 2,
+                   abs(rect.maxY - f.maxY) < 2, rect.height >= f.height - topInset {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // MARK: Companion hit testing
 
     private func updateCompanionHitTesting() {
@@ -344,10 +438,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             companionWindow.orderOut(nil)
             barWindow.orderOut(nil)
             bubbleWindow.orderOut(nil)
-            showOverlay()
+            showOverlay("mode → chat")
         case .companion:
             panel.orderOut(nil)
-            showOverlay()
+            showOverlay("mode → companion")
         }
     }
 
@@ -378,8 +472,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func showOverlay() {
+    func showOverlay(_ reason: String = "unspecified") {
+        overlayLog.notice("showOverlay: \(reason, privacy: .public)")
         if store.mode == .companion {
+            if hiddenForFullScreen { summonedInFullScreen = true }
             companionWindow.orderFrontRegardless()
             showBar()
         } else {
@@ -393,20 +489,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if store.mode == .companion { barWindow.orderOut(nil) } else { panel.orderOut(nil) }
     }
 
-    func toggleOverlay() {
+    func toggleOverlay(_ reason: String = "unspecified") {
+        overlayLog.notice("toggleOverlay: \(reason, privacy: .public)")
         if store.mode == .companion {
-            if !companionWindow.isVisible { showOverlay() } else { toggleBar() }
+            if !companionWindow.isVisible { showOverlay(reason) } else { toggleBar() }
         } else if panel.isVisible && panel.isKeyWindow {
             hideOverlay()
         } else {
-            showOverlay()
+            showOverlay(reason)
         }
     }
 
     // MARK: Hotkeys
 
     private func setupHotKeys() {
-        doubleCommand = DoubleCommandTap { [weak self] in self?.toggleOverlay() }
+        doubleCommand = DoubleCommandTap { [weak self] in self?.toggleOverlay("double-tap ⌘") }
         applyHotKeys()
         let nc = NotificationCenter.default
         nc.addObserver(forName: .shortcutsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -430,7 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hk.register(keyCode: sc.keyCode, modifiers: sc.modifiers) { [weak self] in
                 guard let self else { return }
                 switch action {
-                case .toggle: self.toggleOverlay()
+                case .toggle: self.toggleOverlay("hotkey \(sc.display)")
                 case .quote: self.store.quoteSelection()
                 case .screenshot: self.store.addFullScreenshot()
                 case .region: self.store.addRegionScreenshot()
@@ -516,8 +613,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return i
     }
 
-    @objc private func menuToggle() { toggleOverlay() }
-    @objc private func menuNewChat() { store.newChat(); showOverlay() }
+    @objc private func menuToggle() { toggleOverlay("menu bar") }
+    @objc private func menuNewChat() { store.newChat(); showOverlay("menu bar new chat") }
     @objc private func menuSettings() { openSettings() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
