@@ -158,12 +158,13 @@ private struct SpeechBubble: View {
                     }
                 }
                 .frame(maxHeight: min(expanded ? 480 : 300, store.bubbleMaxHeight))
+                .contentShape(Rectangle())
+                // Clicking the message area dismisses the bubble.
+                .simultaneousGesture(TapGesture().onEnded { dismiss() })
             }
             .background(bubbleFill, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.35), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 14))
-            // Click the bubble to switch between the latest reply and the whole conversation.
-            .simultaneousGesture(TapGesture().onEnded { store.bubbleExpanded.toggle() })
             if !store.bubbleTailOnTop { tail(pointingUp: false) }
         }
         .frame(width: width)
@@ -189,17 +190,26 @@ private struct SpeechBubble: View {
         HStack(spacing: 6) {
             Image(systemName: expanded ? "chevron.down" : "clock.arrow.circlepath")
                 .font(.system(size: 10, weight: .semibold))
-            Text(expanded ? "Chat history · click to collapse" : "Click for chat history")
+            Text(expanded ? "Chat history · click to collapse" : "Chat history")
                 .font(.system(size: 10.5, weight: .medium))
             Spacer()
-            Button { store.bubbleExpanded = false; store.bubbleVisible = false } label: {
+            Button { dismiss() } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                     .frame(width: 18, height: 18).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
         .foregroundStyle(Color.black.opacity(0.45))
-        .padding(.horizontal, 12).padding(.top, 7)
+        .padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 3)
+        .contentShape(Rectangle())
+        // Clicking the top strip opens / closes the whole conversation.
+        .onTapGesture { store.bubbleExpanded.toggle() }
+        .help(expanded ? "Show only the latest reply" : "Show the whole conversation")
+    }
+
+    private func dismiss() {
+        store.bubbleExpanded = false
+        store.bubbleVisible = false
     }
 
     @ViewBuilder
