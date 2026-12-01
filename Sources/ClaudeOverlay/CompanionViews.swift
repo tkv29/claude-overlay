@@ -302,6 +302,7 @@ struct PromptBar: View {
     let onHide: () -> Void
     let onDrag: (_ ended: Bool) -> Void
     @FocusState private var focused: Bool
+    @State private var showHistory = false
 
     private let accent = Color(red: 0.85, green: 0.47, blue: 0.34)
 
@@ -336,6 +337,10 @@ struct PromptBar: View {
                     if !store.messages.isEmpty {
                         BarButton(icon: "square.and.pencil", help: "New chat") { store.newChat() }
                     }
+                    BarButton(icon: "clock.arrow.circlepath", help: "Past chats") { showHistory.toggle() }
+                        .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                            PastChatsView { showHistory = false }.environmentObject(store)
+                        }
                     BarButton(icon: "macwindow", help: "Switch to the chat window") { store.mode = .chat }
                     BarButton(icon: "gearshape", help: "Settings") { store.openSettings?() }
                 }

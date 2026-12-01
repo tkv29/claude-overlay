@@ -5,6 +5,7 @@ struct ChatView: View {
     @EnvironmentObject var store: ChatStore
     @FocusState private var composerFocused: Bool
     @State private var showOpacity = false
+    @State private var showHistory = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,6 +51,10 @@ struct ChatView: View {
             HeaderButton(icon: "pawprint.fill", help: "Companion mode – chat with an avatar instead") {
                 store.mode = .companion
             }
+            HeaderButton(icon: "clock.arrow.circlepath", help: "Past chats") { showHistory.toggle() }
+                .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                    PastChatsView { showHistory = false }.environmentObject(store)
+                }
             HeaderButton(icon: "square.and.pencil", help: "New chat (⌘N)") { store.newChat() }
                 .keyboardShortcut("n", modifiers: .command)
             HeaderButton(icon: "gearshape", help: "Settings") { store.openSettings?() }

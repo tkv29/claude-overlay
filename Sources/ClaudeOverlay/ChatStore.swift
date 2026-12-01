@@ -159,6 +159,9 @@ final class ChatStore: ObservableObject {
 
     private let claude = ClaudeProcess()
     private var sessionId: String?
+    /// Folder a reopened past chat ran in (nil = the configured working directory).
+    private var sessionCwd: String?
+    var currentSessionId: String? { sessionId }
     private var currentAssistant: Int?
     private var blockMap: [Int: Int] = [:] // content-block index -> segment index
 
@@ -170,7 +173,8 @@ final class ChatStore: ObservableObject {
     /// Settings that change the CLI invocation take effect on the next message (the session is resumed).
     private var launchSignature = ""
     private var currentSignature: String {
-        [Prefs.model, Prefs.permissionMode, Prefs.mcpConfig, Prefs.workingDir, Prefs.claudePath].joined(separator: "|")
+        [Prefs.model, Prefs.permissionMode, Prefs.mcpConfig, sessionCwd ?? Prefs.workingDir, Prefs.claudePath]
+            .joined(separator: "|")
     }
 
     // MARK: - Sending
@@ -228,7 +232,7 @@ final class ChatStore: ObservableObject {
 
     private func ensureProcess() throws {
         if !claude.isRunning || launchSignature != currentSignature {
-            try claude.start(resume: sessionId, systemPrompt: Self.systemPrompt)
+            try claude.start(resume: sessionId, systemPrompt: Self.systemPrompt, cwd: sessionCwd)
             launchSignature = currentSignature
         }
     }
@@ -246,9 +250,30 @@ final class ChatStore: ObservableObject {
         warmUp()
     }
 
+    /// Reopen a previous conversation: show its messages and resume the Claude Code session,
+    /// so Claude continues with the full context.
+    func openPastChat(_ chat: PastChat) {
+        guard chat.id != sessionId else { return }
+        claude.stop()
+        finishTurn()
+        sessionId = chat.id
+        sessionCwd = chat.cwd
+        messages = PastChats.load(chat)
+        attachments = []
+        greeting = nil
+        if mode == .companion {
+            bubbleVisible = true
+            bubbleExpanded = true
+        }
+        scrollToken += 1
+        focusToken += 1
+        warmUp()
+    }
+
     func newChat() {
         claude.stop()
         sessionId = nil
+        sessionCwd = nil
         messages = []
         attachments = []
         finishTurn()
@@ -494,7 +519,7 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    private static func summarize(toolInput raw: String) -> String? {
+    nonisolated static func summarize(toolInput raw: String) -> String? {
         guard let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         for key in ["description", "command", "title", "query", "id", "issueId", "name", "url", "file_path", "pattern"] {

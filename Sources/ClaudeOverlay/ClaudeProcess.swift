@@ -69,7 +69,8 @@ final class ClaudeProcess {
 
     var isRunning: Bool { process?.isRunning ?? false }
 
-    func start(resume sessionId: String?, systemPrompt: String) throws {
+    /// `cwd`: folder to run in (a resumed session must run where it was created).
+    func start(resume sessionId: String?, systemPrompt: String, cwd: String? = nil) throws {
         stop()
         generation += 1
         let gen = generation
@@ -93,7 +94,7 @@ final class ClaudeProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: claude)
         p.arguments = args
-        p.currentDirectoryURL = URL(fileURLWithPath: Prefs.workingDir)
+        p.currentDirectoryURL = URL(fileURLWithPath: cwd ?? Prefs.workingDir)
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = env.path
         environment.removeValue(forKey: "CLAUDECODE")
