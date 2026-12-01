@@ -13,6 +13,9 @@ struct SettingsView: View {
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @AppStorage("bubbleAutoHide") private var bubbleAutoHide = 5.0
     @AppStorage("hideInFullScreen") private var hideInFullScreen = true
+    @AppStorage("cheerOnStart") private var cheerOnStart = true
+    @AppStorage("userName") private var userName = ""
+    @AppStorage("breakInterval") private var breakInterval = 90.0
     @State private var axTrusted = SelectionGrabber.isTrusted
     @State private var screenOK = ScreenCapture.hasPermission
 
@@ -27,6 +30,15 @@ struct SettingsView: View {
                     .onChange(of: hideInFullScreen) {
                         NotificationCenter.default.post(name: .fullScreenPrefChanged, object: nil)
                     }
+                Toggle("Cheer me on (at start or 8–9, around 12–13 and 16–17)", isOn: $cheerOnStart)
+                TextField("Your name (optional, for greetings)", text: $userName)
+                Picker("Remind me to take a pause", selection: $breakInterval) {
+                    Text("Every 45 min of work").tag(45.0)
+                    Text("Every hour of work").tag(60.0)
+                    Text("Every 90 min of work").tag(90.0)
+                    Text("Every 2 hours of work").tag(120.0)
+                    Text("Never").tag(0.0)
+                }
                 Picker("Hide speech bubble after", selection: $bubbleAutoHide) {
                     Text("3 seconds").tag(3.0)
                     Text("5 seconds").tag(5.0)

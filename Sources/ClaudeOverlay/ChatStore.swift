@@ -94,10 +94,11 @@ final class ChatStore: ObservableObject {
 
     /// Hide the speech bubble a few seconds after a reply (Settings → "Hide speech bubble after").
     /// Waits while the history is open or the mouse is over the bubble.
-    func scheduleBubbleAutoHide() {
+    func scheduleBubbleAutoHide(minimum: Double = 0) {
         autoHideTask?.cancel()
-        let seconds = Prefs.d.object(forKey: "bubbleAutoHide") as? Double ?? 5
-        guard seconds > 0 else { return }
+        let setting = Prefs.d.object(forKey: "bubbleAutoHide") as? Double ?? 5
+        guard setting > 0 else { return }
+        let seconds = max(setting, minimum)
         autoHideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             while let self, !Task.isCancelled {
@@ -107,13 +108,28 @@ final class ChatStore: ObservableObject {
                     continue
                 }
                 self.bubbleVisible = false
+                self.greeting = nil
                 return
             }
         }
     }
 
+    /// A cheering line from the companion (on start, around noon, late afternoon).
+    @Published var greeting: String?
+
+    /// Say something encouraging in the speech bubble, with a happy hop.
+    func cheer(_ text: String? = nil) {
+        guard !isBusy else { return }
+        guard let line = text ?? (Greetings.enabled ? Greetings.next() : nil) else { return }
+        greeting = line
+        bubbleExpanded = false
+        bubbleVisible = true
+        companionCelebrate = Date()
+        scheduleBubbleAutoHide(minimum: 7) // give it time to be read
+    }
+
     var shouldShowBubble: Bool {
-        bubbleVisible && (bubbleExpanded || !latestTurn.isEmpty || isBusy || flash != nil)
+        bubbleVisible && (greeting != nil || bubbleExpanded || !latestTurn.isEmpty || isBusy || flash != nil)
     }
     /// Mouse is over the companion (tracked by polling – hover events don't reach an inactive app).
     @Published var companionHovered = false
@@ -201,6 +217,7 @@ final class ChatStore: ObservableObject {
         }
         isBusy = true
         autoHideTask?.cancel()
+        greeting = nil
         bubbleVisible = true
         status = "Thinking…"
         messages.append(ChatMessage(role: .assistant))

@@ -208,6 +208,7 @@ private struct SpeechBubble: View {
     }
 
     private func dismiss() {
+        store.greeting = nil
         store.bubbleExpanded = false
         store.bubbleVisible = false
     }
@@ -215,7 +216,12 @@ private struct SpeechBubble: View {
     @ViewBuilder
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(expanded ? store.messages : store.latestTurn) { msg in
+            if let greeting = store.greeting, !expanded {
+                Text(greeting)
+                    .font(.system(size: 14, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(expanded ? store.messages : (store.greeting != nil ? [] : store.latestTurn)) { msg in
                 switch msg.role {
                 case .assistant:
                     ForEach(Array(msg.segments.enumerated()), id: \.offset) { _, seg in

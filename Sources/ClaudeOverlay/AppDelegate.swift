@@ -31,6 +31,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LaunchAtLogin.applyDefault()
         store.warmUp()
         showOverlay("launch")
+        if store.mode == .companion { cheerSoon() }
+        startCheerSchedule()
+        startBreakReminders()
+        morningMessageOnWake()
+    }
+
+    // MARK: Cheering
+
+    /// Starting message (launch / switching to companion mode). Counts as today's morning message.
+    private func cheerSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.canSpeak else { return }
+            Prefs.d.set(Date(), forKey: "cheer.morning")
+            self.store.cheer()
+        }
+    }
+
+    /// If today's starting message hasn't happened yet (the app stayed open overnight), say it when
+    /// the Mac wakes up in the morning (8–12).
+    private func morningMessageOnWake() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                let cal = Calendar.current, now = Date(), hour = cal.component(.hour, from: now)
+                guard (8..<12).contains(hour) else { return }
+                if let last = Prefs.d.object(forKey: "cheer.morning") as? Date, cal.isDate(last, inSameDayAs: now) { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    guard let self, self.canSpeak else { return }
+                    Prefs.d.set(Date(), forKey: "cheer.morning")
+                    overlayLog.notice("morning message on wake")
+                    self.store.cheer()
+                }
+            }
+        }
+    }
+
+    /// Only when the companion is actually on screen and not interrupting anything.
+    private var canSpeak: Bool {
+        store.mode == .companion && companionWindow.isVisible && !hiddenForFullScreen
+            && !store.isBusy && !store.bubbleExpanded
+    }
+
+    private func cheerIfAppropriate() {
+        guard canSpeak else { return }
+        store.cheer()
+    }
+
+    // MARK: Pause reminders
+
+    private var activeMinutes: Double = 0
+
+    /// After `breakInterval` minutes of continuous activity, suggest a pause.
+    /// Being away (no input) for 5+ minutes counts as a break and resets the clock.
+    private func startBreakReminders() {
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState,
+                                                                    eventType: CGEventType(rawValue: ~0)!)
+                if idle >= 300 { self.activeMinutes = 0; return }
+                if idle < 120 { self.activeMinutes += 1 }
+                let interval = Greetings.breakInterval
+                guard interval > 0, self.activeMinutes >= interval else { return }
+                guard self.canSpeak else { return } // try again next minute
+                self.activeMinutes = 0
+                overlayLog.notice("pause reminder")
+                self.store.cheer(Greetings.nextBreak())
+            }
+        }
+    }
+
+    /// Once a day at a random minute between 8–9 (if no starting message yet), 12–13 and 16–17.
+    private func startCheerSchedule() {
+        // "morning" is skipped when a starting message was already shown today (see cheerSoon).
+        let windows = [(slot: "morning", start: 8), (slot: "midday", start: 12), (slot: "afternoon", start: 16)]
+        var targets: [String: Date] = [:]
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let cal = Calendar.current
+                let now = Date()
+                let day = cal.startOfDay(for: now)
+                for w in windows {
+                    let key = "cheer.\(w.slot)"
+                    if let last = Prefs.d.object(forKey: key) as? Date, cal.isDate(last, inSameDayAs: now) { continue }
+                    // Pick today's random moment once.
+                    if targets[key].map({ !cal.isDate($0, inSameDayAs: now) }) ?? true {
+                        let minute = Int.random(in: 0..<60)
+                        targets[key] = cal.date(byAdding: .minute, value: w.start * 60 + minute, to: day)
+                    }
+                    guard let target = targets[key], now >= target,
+                          now < cal.date(byAdding: .hour, value: w.start + 1, to: day)! else { continue }
+                    Prefs.d.set(now, forKey: key)
+                    overlayLog.notice("scheduled cheer: \(w.slot, privacy: .public)")
+                    self.cheerIfAppropriate()
+                }
+            }
+        }
     }
 
     /// Clicking the Dock icon (or opening the app again) brings the overlay up.
@@ -442,6 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .companion:
             panel.orderOut(nil)
             showOverlay("mode → companion")
+            cheerSoon()
         }
     }
 
