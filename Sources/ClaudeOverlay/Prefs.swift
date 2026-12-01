@@ -49,3 +49,7 @@ extension String {
         return t.isEmpty ? nil : t
     }
 }
+
+extension Notification.Name {
+    static let fullScreenPrefChanged = Notification.Name("ClaudeOverlay.fullScreenPrefChanged")
+}

@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var shortcutsOn = Shortcuts.allEnabled
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @AppStorage("bubbleAutoHide") private var bubbleAutoHide = 5.0
+    @AppStorage("hideInFullScreen") private var hideInFullScreen = true
     @State private var axTrusted = SelectionGrabber.isTrusted
     @State private var screenOK = ScreenCapture.hasPermission
 
@@ -22,6 +23,10 @@ struct SettingsView: View {
                     LaunchAtLogin.set(on)
                     launchAtLogin = LaunchAtLogin.isEnabled
                 }))
+                Toggle("Hide the companion when an app is full screen", isOn: $hideInFullScreen)
+                    .onChange(of: hideInFullScreen) {
+                        NotificationCenter.default.post(name: .fullScreenPrefChanged, object: nil)
+                    }
                 Picker("Hide speech bubble after", selection: $bubbleAutoHide) {
                     Text("3 seconds").tag(3.0)
                     Text("5 seconds").tag(5.0)

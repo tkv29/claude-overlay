@@ -52,6 +52,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.hideOverlay = { [weak self] in self?.hideOverlay() }
         store.openSettings = { [weak self] in self?.openSettings() }
         store.setOverlayHiddenTemporarily = { [weak self] hidden in self?.setTemporarilyHidden(hidden) }
+        NotificationCenter.default.addObserver(forName: .fullScreenPrefChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyFullScreenBehavior() }
+        }
         store.isMouseOverBubble = { [weak self] in
             guard let w = self?.bubbleWindow, w.isVisible else { return false }
             return NSMouseInRect(NSEvent.mouseLocation, w.frame, false)
@@ -144,6 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
 
+        applyFullScreenBehavior()
+
         // Keep both windows sized to their content (bubble text, attachments, avatar size…).
         store.objectWillChange.sink { [weak self] _ in self?.scheduleRefit() }.store(in: &cancellables)
         scheduleRefit()
@@ -200,6 +205,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         bubbleWindow.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         if !bubbleWindow.isVisible { bubbleWindow.orderFrontRegardless() }
+    }
+
+    /// Companion + bubble stay out of other apps' full-screen spaces (videos, presentations) unless
+    /// the user turns that off. Prompt bar and chat window can still be summoned there.
+    private func applyFullScreenBehavior() {
+        let hide = Prefs.d.object(forKey: "hideInFullScreen") as? Bool ?? true
+        let behavior: NSWindow.CollectionBehavior = hide
+            ? [.canJoinAllSpaces, .stationary]
+            : [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        [companionWindow, bubbleWindow].forEach { $0?.collectionBehavior = behavior }
     }
 
     /// Resize a window to its content, keeping its bottom edge and horizontal center in place.
