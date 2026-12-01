@@ -259,10 +259,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSScreen.screens.max { $0.frame.intersection(f).width * $0.frame.intersection(f).height
                                       < $1.frame.intersection(f).width * $1.frame.intersection(f).height }
             ?? NSScreen.main
-        guard let v = screen?.visibleFrame else { return }
+        guard let screen else { return }
+        // Allowed area: the real screen edges (the avatar may sit over the Dock), below the menu bar.
+        // The window's transparent padding may hang over the edge so the avatar itself can touch it.
+        let full = screen.frame, top = screen.visibleFrame.maxY
+        let pad: CGFloat = window === companionWindow ? 8 : 0
         var o = f.origin
-        o.x = min(max(o.x, v.minX), v.maxX - f.width)
-        o.y = min(max(o.y, v.minY), v.maxY - f.height)
+        o.x = min(max(o.x, full.minX - pad), full.maxX - f.width + pad)
+        o.y = min(max(o.y, full.minY - pad), top - f.height + pad)
         if o != f.origin { window.setFrameOrigin(o) }
     }
 
