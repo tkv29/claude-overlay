@@ -138,13 +138,32 @@ private struct Motion {
     }
 }
 
-private enum ImageCache {
+enum ImageCache {
     nonisolated(unsafe) static var images: [URL: NSImage] = [:]
+    nonisolated(unsafe) static var bitmaps: [URL: NSBitmapImageRep] = [:]
+
     static func image(for url: URL) -> NSImage? {
         if let img = images[url] { return img }
         let img = NSImage(contentsOf: url)
         images[url] = img
         return img
+    }
+
+    /// Alpha (0…1) of the image at a unit point (0,0 = top-left, 1,1 = bottom-right).
+    static func alpha(of url: URL, atUnit p: CGPoint) -> CGFloat {
+        guard p.x >= 0, p.x <= 1, p.y >= 0, p.y <= 1 else { return 0 }
+        let rep: NSBitmapImageRep
+        if let cached = bitmaps[url] {
+            rep = cached
+        } else {
+            guard let img = image(for: url), let tiff = img.tiffRepresentation,
+                  let r = NSBitmapImageRep(data: tiff) else { return 1 }
+            bitmaps[url] = r
+            rep = r
+        }
+        let x = min(rep.pixelsWide - 1, max(0, Int(p.x * CGFloat(rep.pixelsWide))))
+        let y = min(rep.pixelsHigh - 1, max(0, Int(p.y * CGFloat(rep.pixelsHigh))))
+        return rep.colorAt(x: x, y: y)?.alphaComponent ?? 0
     }
 }
 

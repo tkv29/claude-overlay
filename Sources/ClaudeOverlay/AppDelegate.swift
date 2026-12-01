@@ -129,12 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.barHost = barHost
 
         // Hover tracking by polling the mouse (the app is never active, so hover events don't arrive).
-        Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let w = self.companionWindow else { return }
-                let over = w.isVisible && NSMouseInRect(NSEvent.mouseLocation, w.frame, false)
-                if self.store.companionHovered != over { self.store.companionHovered = over }
-            }
+        // Also makes the transparent parts of the companion click-through, so clicks there reach
+        // the app underneath (e.g. a video's full-screen button) instead of the avatar.
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateCompanionHitTesting() }
         }
         // Scroll over the companion to resize it.
         NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
@@ -241,6 +239,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         barWindow.setFrameOrigin(NSPoint(x: start.origin.x + mouse.x - start.mouse.x,
                                          y: start.origin.y + mouse.y - start.mouse.y))
         if ended { barDragStart = nil }
+    }
+
+    // MARK: Companion hit testing
+
+    private func updateCompanionHitTesting() {
+        guard let w = companionWindow else { return }
+        // Never flip mid-gesture: a drag or resize must keep receiving events.
+        if NSEvent.pressedMouseButtons != 0 || dragStart != nil { return }
+        let mouse = NSEvent.mouseLocation
+        let hit = w.isVisible && NSMouseInRect(mouse, w.frame, false) && avatarHit(at: mouse)
+        if w.ignoresMouseEvents == hit { w.ignoresMouseEvents = !hit }
+        if store.companionHovered != hit { store.companionHovered = hit }
+    }
+
+    /// Is this screen point on a visible part of the avatar (or its resize handle)?
+    private func avatarHit(at p: NSPoint) -> Bool {
+        let avatar = companionWindow.frame.insetBy(dx: 8, dy: 8)
+        guard avatar.contains(p) else { return false }
+        // Resize handle (bottom-right corner), shown while hovering.
+        if store.companionHovered, NSRect(x: avatar.maxX - 24, y: avatar.minY, width: 24, height: 24).contains(p) {
+            return true
+        }
+        let character = CompanionCharacter.find(store.companionID)
+        guard let url = character.url, let img = ImageCache.image(for: url), img.size.width > 0 else {
+            // Built-in drawings fill the middle of their square.
+            return avatar.insetBy(dx: avatar.width * 0.12, dy: 0).contains(p)
+        }
+        // Where the image is drawn: aspect-fit, sitting slightly above the bottom (shadow space).
+        let box = NSRect(x: avatar.minX, y: avatar.minY + avatar.height * 0.025,
+                         width: avatar.width, height: avatar.height * 0.975)
+        let scale = min(box.width / img.size.width, box.height / img.size.height)
+        let w = img.size.width * scale, h = img.size.height * scale
+        let drawn = NSRect(x: box.midX - w / 2, y: box.minY, width: w, height: h)
+        // Check a small neighbourhood so thin parts (Clippy's wire) are still easy to grab.
+        let r: CGFloat = 5
+        for (dx, dy) in [(0.0, 0.0), (r, 0), (-r, 0), (0, r), (0, -r)] {
+            let q = NSPoint(x: p.x + dx, y: p.y + dy)
+            let unit = CGPoint(x: (q.x - drawn.minX) / drawn.width, y: (drawn.maxY - q.y) / drawn.height)
+            if ImageCache.alpha(of: url, atUnit: unit) > 0.15 { return true }
+        }
+        return false
     }
 
     // MARK: Companion position
