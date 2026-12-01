@@ -1,0 +1,437 @@
+import AppKit
+import Carbon
+import Combine
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var panel: OverlayPanel!
+    private var statusItem: NSStatusItem!
+    private var settingsWindow: NSWindow?
+    private let store: ChatStore
+    private var cancellables = Set<AnyCancellable>()
+    private var doubleCommand: DoubleCommandTap?
+
+    override init() {
+        Prefs.registerDefaults()
+        store = ChatStore()
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = ShellEnv.shared // resolve PATH/claude early
+        setupMainMenu()
+        setupPanel()
+        setupStatusItem()
+        setupHotKeys()
+        trackFrontmostApp()
+        store.warmUp()
+        showOverlay()
+    }
+
+    /// Clicking the Dock icon (or opening the app again) brings the overlay up.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showOverlay()
+        return false
+    }
+
+    // MARK: Panel
+
+    private func setupPanel() {
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let size = NSSize(width: 420, height: min(680, screen.height - 80))
+        let origin = NSPoint(x: screen.maxX - size.width - 20, y: screen.maxY - size.height - 20)
+        panel = OverlayPanel(contentRect: NSRect(origin: origin, size: size))
+        panel.setFrameAutosaveName("ClaudeOverlayPanel")
+        panel.contentView = NSHostingView(rootView: ChatView().environmentObject(store))
+        panel.onEscape = { [weak self] in self?.hideOverlay() }
+        panel.onPasteImage = { [weak self] image in self?.store.addImage(image, label: "Pasted image") }
+
+        store.showOverlay = { [weak self] in self?.showOverlay() }
+        store.hideOverlay = { [weak self] in self?.hideOverlay() }
+        store.openSettings = { [weak self] in self?.openSettings() }
+        store.setOverlayHiddenTemporarily = { [weak self] hidden in self?.setTemporarilyHidden(hidden) }
+
+        setupCompanionWindows()
+
+        store.$pinned.sink { [weak self] pinned in
+            guard let self else { return }
+            [self.panel, self.companionWindow, self.barWindow, self.bubbleWindow].forEach { $0?.setPinned(pinned) }
+        }.store(in: &cancellables)
+        store.$opacity.sink { [weak self] value in
+            guard let self else { return }
+            [self.panel, self.companionWindow, self.barWindow, self.bubbleWindow].forEach { $0?.alphaValue = CGFloat(value) }
+        }.store(in: &cancellables)
+        store.$mode.dropFirst().removeDuplicates().sink { [weak self] mode in
+            DispatchQueue.main.async { self?.applyMode(mode) }
+        }.store(in: &cancellables)
+    }
+
+    // MARK: Companion mode windows
+
+    private var companionWindow: OverlayPanel!
+    private var barWindow: OverlayPanel!
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+    private var hiddenForCapture: [NSWindow] = []
+
+    private func setupCompanionWindows() {
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Avatar + speech bubble: transparent, never takes keyboard focus.
+        companionWindow = OverlayPanel(contentRect: NSRect(x: screen.maxX - 360, y: screen.minY + 140, width: 320, height: 200),
+                                       borderless: true, keyable: false)
+        companionWindow.hasShadow = false
+        companionWindow.isMovableByWindowBackground = false
+        let actions = CompanionActions(
+            resized: { [weak self] size in self?.fit(self?.companionWindow, to: size) },
+            drag: { [weak self] ended in self?.dragCompanion(ended: ended) },
+            avatarTapped: { [weak self] in self?.toggleBar() },
+            hideCompanion: { [weak self] in
+                self?.companionWindow.orderOut(nil); self?.barWindow.orderOut(nil); self?.bubbleWindow.orderOut(nil)
+            }
+        )
+        let companionHost = NSHostingView(rootView: CompanionView(actions: actions).environmentObject(store))
+        companionHost.sizingOptions = [.intrinsicContentSize]
+        self.companionHost = companionHost
+        companionWindow.contentView = companionHost
+        if let saved = Prefs.d.string(forKey: "companionOrigin") {
+            companionWindow.setFrameOrigin(NSPointFromString(saved))
+        }
+
+        // Speech bubble: its own window so it can sit above/below/beside the avatar.
+        bubbleWindow = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 120), borderless: true, keyable: false)
+        bubbleWindow.hasShadow = false
+        let bubbleHost = NSHostingView(rootView: BubbleWindowView().environmentObject(store))
+        bubbleHost.sizingOptions = [.intrinsicContentSize]
+        bubbleWindow.contentView = bubbleHost
+        self.bubbleHost = bubbleHost
+
+        // Prompt bar: wide pill at the bottom of the screen.
+        barWindow = OverlayPanel(contentRect: NSRect(x: screen.midX - 408, y: screen.minY + 20, width: 816, height: 120),
+                                 borderless: true)
+        barWindow.hasShadow = false
+        barWindow.isMovableByWindowBackground = true
+        barWindow.onEscape = { [weak self] in self?.barWindow.orderOut(nil) }
+        barWindow.onPasteImage = { [weak self] image in self?.store.addImage(image, label: "Pasted image") }
+        let barHost = NSHostingView(rootView: PromptBar(
+            onSize: { [weak self] size in self?.fit(self?.barWindow, to: size) },
+            onHide: { [weak self] in self?.barWindow.orderOut(nil) },
+            onDrag: { [weak self] ended in self?.dragBar(ended: ended) }
+        ).environmentObject(store))
+        barHost.sizingOptions = [.intrinsicContentSize]
+        barWindow.contentView = barHost
+        self.barHost = barHost
+
+        // Hover tracking by polling the mouse (the app is never active, so hover events don't arrive).
+        Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let w = self.companionWindow else { return }
+                let over = w.isVisible && NSMouseInRect(NSEvent.mouseLocation, w.frame, false)
+                if self.store.companionHovered != over { self.store.companionHovered = over }
+            }
+        }
+        // Scroll over the companion to resize it.
+        NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, event.window === self.companionWindow else { return event }
+            // Only over the avatar (bottom of the window), so the speech bubble can still scroll.
+            let avatarTop = self.companionWindow.frame.minY + CGFloat(self.store.companionSize) + 16
+            guard NSEvent.mouseLocation.y <= avatarTop else { return event }
+            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.6 : event.scrollingDeltaY * 6
+            MainActor.assumeIsolated { self.store.resizeCompanion(by: dy) }
+            return nil
+        }
+
+        // Keep both windows sized to their content (bubble text, attachments, avatar size…).
+        store.objectWillChange.sink { [weak self] _ in self?.scheduleRefit() }.store(in: &cancellables)
+        scheduleRefit()
+    }
+
+    private var companionHost: NSView?
+    private var barHost: NSView?
+    private var bubbleHost: NSView?
+    private var bubbleWindow: OverlayPanel!
+    private var refitPending = false
+
+    private func scheduleRefit() {
+        guard !refitPending else { return }
+        refitPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refitPending = false
+            if let h = self.companionHost { self.fit(self.companionWindow, to: h.fittingSize) }
+            if let h = self.barHost { self.fit(self.barWindow, to: h.fittingSize) }
+            // After the avatar window has its final frame.
+            DispatchQueue.main.async { self.layoutBubble() }
+        }
+    }
+
+    /// Place the speech bubble around the avatar, staying inside the screen:
+    /// above it if there's room (else below), shifted sideways near edges, tail pointing at the avatar.
+    private func layoutBubble() {
+        guard let bubbleWindow, let host = bubbleHost, let companionWindow else { return }
+        guard store.mode == .companion, companionWindow.isVisible, store.shouldShowBubble else {
+            bubbleWindow.orderOut(nil)
+            return
+        }
+        let avatar = companionWindow.frame.insetBy(dx: 8, dy: 8)
+        let center = NSPoint(x: avatar.midX, y: avatar.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main
+        guard let v = screen?.visibleFrame else { return }
+        let size = host.fittingSize
+        guard size.width > 1, size.height > 1 else { bubbleWindow.orderOut(nil); return }
+
+        let spaceAbove = v.maxY - avatar.maxY
+        let spaceBelow = avatar.minY - v.minY
+        let above = size.height <= spaceAbove || spaceAbove >= spaceBelow
+        let maxHeight = max(140, (above ? spaceAbove : spaceBelow) - 60)
+        if abs(store.bubbleMaxHeight - maxHeight) > 2 { store.bubbleMaxHeight = maxHeight }
+
+        var x = avatar.midX - size.width / 2
+        x = min(max(x, v.minX + 4), v.maxX - size.width - 4)
+        var y = above ? avatar.maxY - 4 : avatar.minY - size.height + 4
+        y = min(max(y, v.minY), v.maxY - size.height)
+
+        let tailX = avatar.midX - x
+        if store.bubbleTailOnTop == above { store.bubbleTailOnTop = !above }
+        if abs(store.bubbleTailX - tailX) > 1 { store.bubbleTailX = tailX }
+
+        bubbleWindow.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        if !bubbleWindow.isVisible { bubbleWindow.orderFrontRegardless() }
+    }
+
+    /// Resize a window to its content, keeping its bottom edge and horizontal center in place.
+    private func fit(_ window: NSWindow?, to size: CGSize) {
+        guard let window, size.width > 0, size.height > 0 else { return }
+        let keepTop = window === barWindow
+        // Resizing during SwiftUI's layout pass gets dropped, so do it right after.
+        DispatchQueue.main.async {
+            let f = window.frame
+            guard abs(f.width - size.width) > 0.5 || abs(f.height - size.height) > 0.5 else { return }
+            let y = keepTop ? f.maxY - size.height : f.minY
+            window.setFrame(NSRect(x: f.midX - size.width / 2, y: y, width: size.width, height: size.height),
+                            display: true)
+        }
+    }
+
+    private var barDragStart: (mouse: NSPoint, origin: NSPoint)?
+
+    private func dragBar(ended: Bool) {
+        let mouse = NSEvent.mouseLocation
+        if barDragStart == nil { barDragStart = (mouse, barWindow.frame.origin) }
+        guard let start = barDragStart else { return }
+        barWindow.setFrameOrigin(NSPoint(x: start.origin.x + mouse.x - start.mouse.x,
+                                         y: start.origin.y + mouse.y - start.mouse.y))
+        if ended { barDragStart = nil }
+    }
+
+    private func dragCompanion(ended: Bool) {
+        let mouse = NSEvent.mouseLocation
+        if dragStart == nil { dragStart = (mouse, companionWindow.frame.origin) }
+        guard let start = dragStart else { return }
+        companionWindow.setFrameOrigin(NSPoint(x: start.origin.x + mouse.x - start.mouse.x,
+                                               y: start.origin.y + mouse.y - start.mouse.y))
+        layoutBubble()
+        if ended {
+            dragStart = nil
+            Prefs.d.set(NSStringFromPoint(companionWindow.frame.origin), forKey: "companionOrigin")
+        }
+    }
+
+    private func applyMode(_ mode: ChatStore.Mode) {
+        switch mode {
+        case .chat:
+            companionWindow.orderOut(nil)
+            barWindow.orderOut(nil)
+            bubbleWindow.orderOut(nil)
+            showOverlay()
+        case .companion:
+            panel.orderOut(nil)
+            showOverlay()
+        }
+    }
+
+    private func showBar() {
+        if !barWindow.isVisible,
+           let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main {
+            // Default opening position: centered, upper part of the screen (like Spotlight).
+            let v = screen.visibleFrame
+            let top = v.maxY - v.height * 0.25
+            barWindow.setFrameOrigin(NSPoint(x: v.midX - barWindow.frame.width / 2, y: top - barWindow.frame.height))
+        }
+        barWindow.orderFrontRegardless()
+        barWindow.makeKey()
+        store.focusToken += 1
+    }
+
+    private func toggleBar() {
+        if barWindow.isVisible && barWindow.isKeyWindow { barWindow.orderOut(nil) } else { showBar() }
+    }
+
+    private func setTemporarilyHidden(_ hidden: Bool) {
+        if hidden {
+            hiddenForCapture = [panel, companionWindow, barWindow, bubbleWindow].compactMap { $0 }.filter(\.isVisible)
+            hiddenForCapture.forEach { $0.orderOut(nil) }
+        } else {
+            hiddenForCapture.forEach { $0.orderFrontRegardless() }
+            hiddenForCapture = []
+        }
+    }
+
+    func showOverlay() {
+        if store.mode == .companion {
+            companionWindow.orderFrontRegardless()
+            showBar()
+        } else {
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            store.focusToken += 1
+        }
+    }
+
+    func hideOverlay() {
+        if store.mode == .companion { barWindow.orderOut(nil) } else { panel.orderOut(nil) }
+    }
+
+    func toggleOverlay() {
+        if store.mode == .companion {
+            if !companionWindow.isVisible { showOverlay() } else { toggleBar() }
+        } else if panel.isVisible && panel.isKeyWindow {
+            hideOverlay()
+        } else {
+            showOverlay()
+        }
+    }
+
+    // MARK: Hotkeys
+
+    private func setupHotKeys() {
+        doubleCommand = DoubleCommandTap { [weak self] in self?.toggleOverlay() }
+        applyHotKeys()
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: .shortcutsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyHotKeys() }
+        }
+        nc.addObserver(forName: .shortcutRecording, object: nil, queue: .main) { [weak self] note in
+            let recording = note.userInfo?["recording"] as? Bool ?? false
+            MainActor.assumeIsolated {
+                // Pause global shortcuts so the recorder can capture any combination.
+                if recording { HotKeyCenter.shared.unregisterAll() } else { self?.applyHotKeys() }
+            }
+        }
+    }
+
+    /// (Re)register the global shortcuts from Settings.
+    private func applyHotKeys() {
+        let hk = HotKeyCenter.shared
+        hk.unregisterAll()
+        for action in ShortcutAction.allCases {
+            guard let sc = Shortcuts.active(action) else { continue }
+            hk.register(keyCode: sc.keyCode, modifiers: sc.modifiers) { [weak self] in
+                guard let self else { return }
+                switch action {
+                case .toggle: self.toggleOverlay()
+                case .quote: self.store.quoteSelection()
+                case .screenshot: self.store.addFullScreenshot()
+                case .region: self.store.addRegionScreenshot()
+                }
+            }
+        }
+    }
+
+    // MARK: Frontmost app tracking
+
+    private func trackFrontmostApp() {
+        let own = Bundle.main.bundleIdentifier
+        let pid = ProcessInfo.processInfo.processIdentifier
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != pid {
+            store.lastExternalApp = front
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != pid, app.bundleIdentifier != own else { return }
+            MainActor.assumeIsolated { self?.store.lastExternalApp = app }
+        }
+    }
+
+    // MARK: Main menu (gives text fields the standard Edit shortcuts, incl. in Settings)
+
+    private func setupMainMenu() {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(item("Settings…", #selector(menuSettings), key: ","))
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Claude Overlay", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let plain = edit.addItem(withTitle: "Paste and Match Style",
+                                 action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "v")
+        plain.keyEquivalentModifierMask = [.command, .option, .shift]
+        edit.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+
+        NSApp.mainMenu = main
+    }
+
+    // MARK: Menu bar
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Claude Overlay")
+        let menu = NSMenu()
+        menu.addItem(item("Show / Hide  (⌥Space)", #selector(menuToggle)))
+        menu.addItem(item("New Chat", #selector(menuNewChat)))
+        menu.addItem(.separator())
+        menu.addItem(item("Settings…", #selector(menuSettings), key: ","))
+        menu.addItem(.separator())
+        menu.addItem(item("Quit Claude Overlay", #selector(menuQuit), key: "q"))
+        statusItem.menu = menu
+    }
+
+    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        i.target = self
+        return i
+    }
+
+    @objc private func menuToggle() { toggleOverlay() }
+    @objc private func menuNewChat() { store.newChat(); showOverlay() }
+    @objc private func menuSettings() { openSettings() }
+    @objc private func menuQuit() { NSApp.terminate(nil) }
+
+    func openSettings() {
+        if settingsWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 620),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.title = "Claude Overlay Settings"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView().environmentObject(store))
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.level = .statusBar + 1
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+}
