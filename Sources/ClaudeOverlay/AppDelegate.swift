@@ -99,9 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         companionHost.sizingOptions = [.intrinsicContentSize]
         self.companionHost = companionHost
         companionWindow.contentView = companionHost
-        if let saved = Prefs.d.string(forKey: "companionOrigin") {
-            companionWindow.setFrameOrigin(NSPointFromString(saved))
-        }
+        placeCompanionAtSavedSpot()
 
         // Speech bubble: its own window so it can sit above/below/beside the avatar.
         bubbleWindow = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 120), borderless: true, keyable: false)
@@ -215,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let y = keepTop ? f.maxY - size.height : f.minY
             window.setFrame(NSRect(x: f.midX - size.width / 2, y: y, width: size.width, height: size.height),
                             display: true)
+            if window === self.companionWindow, self.dragStart == nil { self.keepOnScreen(window) }
         }
     }
 
@@ -229,6 +228,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ended { barDragStart = nil }
     }
 
+    // MARK: Companion position
+
+    /// Where the avatar stands: the bottom-center of its window. Saving this (not the window
+    /// origin) keeps the position stable when the window size changes.
+    private func saveCompanionSpot() {
+        let f = companionWindow.frame
+        Prefs.d.set(NSStringFromPoint(NSPoint(x: f.midX, y: f.minY)), forKey: "companionSpot")
+    }
+
+    private func placeCompanionAtSavedSpot() {
+        Prefs.d.removeObject(forKey: "companionOrigin") // old format drifted on every launch
+        let side = CGFloat(store.companionSize) + 16
+        let spot: NSPoint
+        if let saved = Prefs.d.string(forKey: "companionSpot") {
+            spot = NSPointFromString(saved)
+        } else {
+            let v = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            spot = NSPoint(x: v.maxX - side / 2 - 40, y: v.minY + 40) // default: bottom-right
+        }
+        companionWindow.setFrame(NSRect(x: spot.x - side / 2, y: spot.y, width: side, height: side), display: false)
+        keepOnScreen(companionWindow)
+    }
+
+    /// Nudge a window so it's fully inside the visible area of the screen it's (mostly) on.
+    private func keepOnScreen(_ window: NSWindow) {
+        let f = window.frame
+        let center = NSPoint(x: f.midX, y: f.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(center) }
+            ?? NSScreen.screens.max { $0.frame.intersection(f).width * $0.frame.intersection(f).height
+                                      < $1.frame.intersection(f).width * $1.frame.intersection(f).height }
+            ?? NSScreen.main
+        guard let v = screen?.visibleFrame else { return }
+        var o = f.origin
+        o.x = min(max(o.x, v.minX), v.maxX - f.width)
+        o.y = min(max(o.y, v.minY), v.maxY - f.height)
+        if o != f.origin { window.setFrameOrigin(o) }
+    }
+
     private func dragCompanion(ended: Bool) {
         let mouse = NSEvent.mouseLocation
         if dragStart == nil { dragStart = (mouse, companionWindow.frame.origin) }
@@ -238,7 +275,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         layoutBubble()
         if ended {
             dragStart = nil
-            Prefs.d.set(NSStringFromPoint(companionWindow.frame.origin), forKey: "companionOrigin")
+            keepOnScreen(companionWindow)
+            saveCompanionSpot()
         }
     }
 
