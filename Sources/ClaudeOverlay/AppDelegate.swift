@@ -219,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                  borderless: true)
         barWindow.hasShadow = false
         barWindow.isMovableByWindowBackground = true
-        barWindow.onEscape = { [weak self] in self?.barWindow.orderOut(nil) }
+        barWindow.onEscape = { [weak self] in TooltipPanel.shared.hide(); self?.barWindow.orderOut(nil) }
         barWindow.onPasteImage = { [weak self] image in self?.store.addImage(image, label: "Pasted image") }
         let barHost = NSHostingView(rootView: PromptBar(
             onSize: { [weak self] size in self?.fit(self?.barWindow, to: size) },
@@ -559,6 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func toggleBar() {
+        TooltipPanel.shared.hide()
         if barWindow.isVisible && barWindow.isKeyWindow { barWindow.orderOut(nil) } else { showBar() }
     }
 
@@ -586,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func hideOverlay() {
+        TooltipPanel.shared.hide()
         if store.mode == .companion { barWindow.orderOut(nil) } else { panel.orderOut(nil) }
     }
 

@@ -399,11 +399,14 @@ private struct BarButton: View {
     let help: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
+        Button {
+            TooltipPanel.shared.hide()
+            action()
+        } label: {
             Image(systemName: icon).font(.system(size: 15)).foregroundStyle(.secondary)
                 .frame(width: 30, height: 30).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tooltip(help)
     }
 }

@@ -201,7 +201,10 @@ private struct HeaderButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            TooltipPanel.shared.hide()
+            action()
+        } label: {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 26, height: 26)
@@ -211,7 +214,7 @@ private struct HeaderButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tooltip(help)
     }
 }
 
@@ -221,7 +224,10 @@ private struct ComposerButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            TooltipPanel.shared.hide()
+            action()
+        } label: {
             Image(systemName: icon)
                 .font(.system(size: 14))
                 .frame(width: 28, height: 26)
@@ -229,7 +235,7 @@ private struct ComposerButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tooltip(help)
     }
 }
 
