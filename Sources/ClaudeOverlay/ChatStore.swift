@@ -88,6 +88,30 @@ final class ChatStore: ObservableObject {
     @Published var bubbleTailX: CGFloat = 160
     @Published var bubbleMaxHeight: CGFloat = 480
 
+    /// Set by AppDelegate: is the mouse over the speech bubble right now?
+    var isMouseOverBubble: (() -> Bool)?
+    private var autoHideTask: Task<Void, Never>?
+
+    /// Hide the speech bubble a few seconds after a reply (Settings → "Hide speech bubble after").
+    /// Waits while the history is open or the mouse is over the bubble.
+    func scheduleBubbleAutoHide() {
+        autoHideTask?.cancel()
+        let seconds = Prefs.d.object(forKey: "bubbleAutoHide") as? Double ?? 5
+        guard seconds > 0 else { return }
+        autoHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            while let self, !Task.isCancelled {
+                if self.isBusy { return }
+                if self.bubbleExpanded || (self.isMouseOverBubble?() ?? false) {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+                self.bubbleVisible = false
+                return
+            }
+        }
+    }
+
     var shouldShowBubble: Bool {
         bubbleVisible && (bubbleExpanded || !latestTurn.isEmpty || isBusy || flash != nil)
     }
@@ -176,6 +200,7 @@ final class ChatStore: ObservableObject {
             return
         }
         isBusy = true
+        autoHideTask?.cancel()
         bubbleVisible = true
         status = "Thinking…"
         messages.append(ChatMessage(role: .assistant))
@@ -215,7 +240,10 @@ final class ChatStore: ObservableObject {
     }
 
     private func finishTurn() {
-        if isBusy { companionCelebrate = Date() }
+        if isBusy {
+            companionCelebrate = Date()
+            scheduleBubbleAutoHide()
+        }
         isBusy = false
         status = nil
         if let i = currentAssistant, messages.indices.contains(i) {

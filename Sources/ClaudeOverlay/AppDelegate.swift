@@ -52,6 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.hideOverlay = { [weak self] in self?.hideOverlay() }
         store.openSettings = { [weak self] in self?.openSettings() }
         store.setOverlayHiddenTemporarily = { [weak self] hidden in self?.setTemporarilyHidden(hidden) }
+        store.isMouseOverBubble = { [weak self] in
+            guard let w = self?.bubbleWindow, w.isVisible else { return false }
+            return NSMouseInRect(NSEvent.mouseLocation, w.frame, false)
+        }
 
         setupCompanionWindows()
 

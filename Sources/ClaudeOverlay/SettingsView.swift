@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage("doubleCommand") private var doubleCommand = true
     @State private var shortcutsOn = Shortcuts.allEnabled
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
+    @AppStorage("bubbleAutoHide") private var bubbleAutoHide = 5.0
     @State private var axTrusted = SelectionGrabber.isTrusted
     @State private var screenOK = ScreenCapture.hasPermission
 
@@ -21,6 +22,14 @@ struct SettingsView: View {
                     LaunchAtLogin.set(on)
                     launchAtLogin = LaunchAtLogin.isEnabled
                 }))
+                Picker("Hide speech bubble after", selection: $bubbleAutoHide) {
+                    Text("3 seconds").tag(3.0)
+                    Text("5 seconds").tag(5.0)
+                    Text("10 seconds").tag(10.0)
+                    Text("20 seconds").tag(20.0)
+                    Text("30 seconds").tag(30.0)
+                    Text("Never").tag(0.0)
+                }
             }
 
             Section("Claude") {
