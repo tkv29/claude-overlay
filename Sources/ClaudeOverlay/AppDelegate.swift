@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupHotKeys()
         trackFrontmostApp()
+        LaunchAtLogin.applyDefault()
         store.warmUp()
         showOverlay()
     }

@@ -10,11 +10,19 @@ struct SettingsView: View {
     @AppStorage(Prefs.Key.claudePath) private var claudePath = ""
     @AppStorage("doubleCommand") private var doubleCommand = true
     @State private var shortcutsOn = Shortcuts.allEnabled
+    @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var axTrusted = SelectionGrabber.isTrusted
     @State private var screenOK = ScreenCapture.hasPermission
 
     var body: some View {
         Form {
+            Section("General") {
+                Toggle("Open at login", isOn: Binding(get: { launchAtLogin }, set: { on in
+                    LaunchAtLogin.set(on)
+                    launchAtLogin = LaunchAtLogin.isEnabled
+                }))
+            }
+
             Section("Claude") {
                 Picker("Model", selection: $model) {
                     Text("Opus").tag("opus")
