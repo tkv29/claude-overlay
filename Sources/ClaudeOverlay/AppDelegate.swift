@@ -441,9 +441,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Never flip mid-gesture: a drag or resize must keep receiving events.
         if NSEvent.pressedMouseButtons != 0 || dragStart != nil { return }
         let mouse = NSEvent.mouseLocation
-        let hit = w.isVisible && NSMouseInRect(mouse, w.frame, false) && avatarHit(at: mouse)
+        // Hover (shows the resize handle) = anywhere in the avatar's square, so the handle stays
+        // while the mouse travels to it over transparent pixels. Clicks are only taken on visible
+        // pixels or the handle – everything else passes through to the app underneath.
+        let inSquare = w.isVisible && w.frame.insetBy(dx: 8, dy: 8).contains(mouse)
+        if store.companionHovered != inSquare { store.companionHovered = inSquare }
+        let hit = inSquare && avatarHit(at: mouse)
         if w.ignoresMouseEvents == hit { w.ignoresMouseEvents = !hit }
-        if store.companionHovered != hit { store.companionHovered = hit }
     }
 
     /// Is this screen point on a visible part of the avatar (or its resize handle)?
@@ -451,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let avatar = companionWindow.frame.insetBy(dx: 8, dy: 8)
         guard avatar.contains(p) else { return false }
         // Resize handle (bottom-right corner), shown while hovering.
-        if store.companionHovered, NSRect(x: avatar.maxX - 24, y: avatar.minY, width: 24, height: 24).contains(p) {
+        if store.companionHovered, NSRect(x: avatar.maxX - 30, y: avatar.minY, width: 30, height: 30).contains(p) {
             return true
         }
         let character = CompanionCharacter.find(store.companionID)
