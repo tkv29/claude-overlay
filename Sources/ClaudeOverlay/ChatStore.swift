@@ -114,7 +114,7 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// A cheering line from the companion (on start, around noon, late afternoon).
+    /// A cheering line from the companion (on start and every couple of hours through the day).
     @Published var greeting: String?
 
     /// Say something encouraging in the speech bubble, with a happy hop.

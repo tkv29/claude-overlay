@@ -103,10 +103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Once a day at a random minute between 8–9 (if no starting message yet), 12–13 and 16–17.
+    /// Once a day at a random minute in each hour-long window: 8 (if no starting message yet), 10, 12, 14, 16 and 18.
     private func startCheerSchedule() {
         // "morning" is skipped when a starting message was already shown today (see cheerSoon).
-        let windows = [(slot: "morning", start: 8), (slot: "midday", start: 12), (slot: "afternoon", start: 16)]
+        let windows = [(slot: "morning", start: 8), (slot: "midmorning", start: 10), (slot: "midday", start: 12),
+                       (slot: "earlyafternoon", start: 14), (slot: "afternoon", start: 16), (slot: "evening", start: 18)]
         var targets: [String: Date] = [:]
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
