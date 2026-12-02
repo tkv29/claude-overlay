@@ -11,7 +11,7 @@ struct SettingsView: View {
     @AppStorage("doubleCommand") private var doubleCommand = true
     @State private var shortcutsOn = Shortcuts.allEnabled
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
-    @AppStorage("bubbleAutoHide") private var bubbleAutoHide = 5.0
+    @AppStorage("bubbleAutoHide") private var bubbleAutoHide = 10.0
     @AppStorage("hideInFullScreen") private var hideInFullScreen = true
     @AppStorage("cheerOnStart") private var cheerOnStart = true
     @AppStorage("userName") private var userName = ""

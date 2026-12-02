@@ -96,7 +96,7 @@ final class ChatStore: ObservableObject {
     /// Waits while the history is open or the mouse is over the bubble.
     func scheduleBubbleAutoHide(minimum: Double = 0) {
         autoHideTask?.cancel()
-        let setting = Prefs.d.object(forKey: "bubbleAutoHide") as? Double ?? 5
+        let setting = Prefs.d.object(forKey: "bubbleAutoHide") as? Double ?? 10
         guard setting > 0 else { return }
         let seconds = max(setting, minimum)
         autoHideTask = Task { [weak self] in
@@ -114,6 +114,14 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Close the speech bubble now (e.g. the avatar was clicked).
+    func hideBubble() {
+        autoHideTask?.cancel()
+        greeting = nil
+        bubbleExpanded = false
+        bubbleVisible = false
+    }
+
     /// A cheering line from the companion (on start and every couple of hours through the day).
     @Published var greeting: String?
 
@@ -125,7 +133,7 @@ final class ChatStore: ObservableObject {
         bubbleExpanded = false
         bubbleVisible = true
         companionCelebrate = Date()
-        scheduleBubbleAutoHide(minimum: 7) // give it time to be read
+        scheduleBubbleAutoHide(minimum: 10) // give it time to be read
     }
 
     var shouldShowBubble: Bool {

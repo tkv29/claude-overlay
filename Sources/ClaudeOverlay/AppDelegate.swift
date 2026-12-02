@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupCompanionWindows() {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        // Avatar + speech bubble: transparent, never takes keyboard focus.
+        // Avatar: transparent, never takes keyboard focus.
         companionWindow = OverlayPanel(contentRect: NSRect(x: screen.maxX - 360, y: screen.minY + 140, width: 320, height: 200),
                                        borderless: true, keyable: false)
         companionWindow.hasShadow = false
@@ -196,7 +196,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let actions = CompanionActions(
             resized: { [weak self] size in self?.fit(self?.companionWindow, to: size) },
             drag: { [weak self] ended in self?.dragCompanion(ended: ended) },
-            avatarTapped: { [weak self] in overlayLog.notice("avatar tapped"); self?.toggleBar() },
+            avatarTapped: { [weak self] in
+                overlayLog.notice("avatar tapped")
+                self?.store.hideBubble()
+                self?.toggleBar()
+            },
             hideCompanion: { [weak self] in
                 self?.companionWindow.orderOut(nil); self?.barWindow.orderOut(nil); self?.bubbleWindow.orderOut(nil)
             }
@@ -208,7 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         placeCompanionAtSavedSpot()
 
         // Speech bubble: its own window so it can sit above/below/beside the avatar.
-        bubbleWindow = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 120), borderless: true, keyable: false)
+        // Keyable so text in it can be selected and copied with ⌘C (it still never activates the app).
+        bubbleWindow = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 120), borderless: true)
         bubbleWindow.hasShadow = false
         let bubbleHost = NSHostingView(rootView: BubbleWindowView().environmentObject(store))
         bubbleHost.sizingOptions = [.intrinsicContentSize]
@@ -566,24 +571,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Re-checked shortly after, because the interactive `screencapture` tool hands focus back to the
     /// previously active app *after* it exits, and AppKit's refocus selects the whole draft.
     private func focusPrompt(in window: NSWindow) {
-        window.makeKey()
         store.focusToken += 1
-        for delay in [0.05, 0.25] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                guard window.isVisible else { return }
-                if !window.isKeyWindow { window.makeKey() }
-                if !(window.firstResponder is NSTextView), let field = Self.editableField(in: window.contentView) {
-                    window.makeFirstResponder(field)
-                }
-                // Caret to the end instead of select-all, so the next keystroke doesn't replace the draft.
-                if let editor = window.firstResponder as? NSTextView {
-                    let length = (editor.string as NSString).length
-                    let sel = editor.selectedRange()
-                    if length > 0, sel.location == 0, sel.length == length {
-                        editor.setSelectedRange(NSRange(location: length, length: 0))
-                    }
+        // Don't rely on SwiftUI's @FocusState alone: it can still read "focused" after the window was
+        // hidden, so setting it again is a no-op. Claim the field in AppKit, now and once more shortly after.
+        let claim = {
+            guard window.isVisible else { return }
+            if !window.isKeyWindow { window.makeKey() }
+            if !(window.firstResponder is NSTextView), let field = Self.editableField(in: window.contentView) {
+                window.makeFirstResponder(field)
+            }
+            // Caret to the end instead of select-all, so the next keystroke doesn't replace the draft.
+            if let editor = window.firstResponder as? NSTextView {
+                editor.insertionPointColor = OverlayPanel.accent
+                let length = (editor.string as NSString).length
+                let sel = editor.selectedRange()
+                if length > 0, sel.location == 0, sel.length == length {
+                    editor.setSelectedRange(NSRange(location: length, length: 0))
                 }
             }
+        }
+        claim()
+        for delay in [0.05, 0.25] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: claim)
         }
     }
 

@@ -143,6 +143,7 @@ struct ChatView: View {
                 .textFieldStyle(.plain)
                 .lineLimit(1...8)
                 .focused($composerFocused)
+                .tint(Color(nsColor: OverlayPanel.accent))
                 .onSubmit { store.send() }
                 .onExitCommand { store.hideOverlay?() }
                 .padding(.horizontal, 12).padding(.top, 6)

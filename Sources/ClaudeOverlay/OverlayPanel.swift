@@ -31,7 +31,16 @@ final class OverlayPanel: NSPanel {
         minSize = NSSize(width: 340, height: 360)
     }
 
+    /// Claude orange (as in the logo) – used for the text caret instead of the system blue.
+    static let accent = NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1)
+
     override var canBecomeKey: Bool { keyable }
+
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        let editor = super.fieldEditor(createFlag, for: object)
+        (editor as? NSTextView)?.insertionPointColor = Self.accent
+        return editor
+    }
     override var canBecomeMain: Bool { false }
 
     /// Pinned = stays above every window (incl. full-screen apps). Unpinned = behaves like a normal window.

@@ -158,9 +158,6 @@ private struct SpeechBubble: View {
                     }
                 }
                 .frame(maxHeight: min(expanded ? 480 : 300, store.bubbleMaxHeight))
-                .contentShape(Rectangle())
-                // Clicking the message area dismisses the bubble.
-                .simultaneousGesture(TapGesture().onEnded { dismiss() })
             }
             .background(bubbleFill, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.35), lineWidth: 1))
@@ -207,11 +204,7 @@ private struct SpeechBubble: View {
         .help(expanded ? "Show only the latest reply" : "Show the whole conversation")
     }
 
-    private func dismiss() {
-        store.greeting = nil
-        store.bubbleExpanded = false
-        store.bubbleVisible = false
-    }
+    private func dismiss() { store.hideBubble() }
 
     @ViewBuilder
     private var content: some View {
@@ -252,6 +245,7 @@ private struct SpeechBubble: View {
         }
         .font(.system(size: 13))
         .foregroundStyle(.black)
+        .textSelection(.enabled) // select + ⌘C (or right-click → Copy)
         .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 11)
         .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -328,6 +322,7 @@ struct PromptBar: View {
                     .font(.system(size: 19))
                     .lineLimit(1...5)
                     .focused($focused)
+                    .tint(accent)
                     .onSubmit { store.send() }
                     .onExitCommand { onHide() }
                 HStack(spacing: 2) {
