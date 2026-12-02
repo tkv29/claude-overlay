@@ -559,8 +559,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             barWindow.setFrameOrigin(NSPoint(x: v.midX - barWindow.frame.width / 2, y: top - barWindow.frame.height))
         }
         barWindow.orderFrontRegardless()
-        barWindow.makeKey()
+        focusPrompt(in: barWindow)
+    }
+
+    /// Gives the prompt field keyboard focus so typing just continues – e.g. after a screenshot.
+    /// Re-checked shortly after, because the interactive `screencapture` tool hands focus back to the
+    /// previously active app *after* it exits, and AppKit's refocus selects the whole draft.
+    private func focusPrompt(in window: NSWindow) {
+        window.makeKey()
         store.focusToken += 1
+        for delay in [0.05, 0.25] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard window.isVisible else { return }
+                if !window.isKeyWindow { window.makeKey() }
+                if !(window.firstResponder is NSTextView), let field = Self.editableField(in: window.contentView) {
+                    window.makeFirstResponder(field)
+                }
+                // Caret to the end instead of select-all, so the next keystroke doesn't replace the draft.
+                if let editor = window.firstResponder as? NSTextView {
+                    let length = (editor.string as NSString).length
+                    let sel = editor.selectedRange()
+                    if length > 0, sel.location == 0, sel.length == length {
+                        editor.setSelectedRange(NSRange(location: length, length: 0))
+                    }
+                }
+            }
+        }
+    }
+
+    private static func editableField(in view: NSView?) -> NSView? {
+        guard let view else { return nil }
+        if let tv = view as? NSTextView, tv.isEditable { return tv }
+        if let tf = view as? NSTextField, tf.isEditable { return tf }
+        for sub in view.subviews { if let found = editableField(in: sub) { return found } }
+        return nil
     }
 
     private func toggleBar() {
@@ -586,8 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showBar()
         } else {
             panel.orderFrontRegardless()
-            panel.makeKey()
-            store.focusToken += 1
+            focusPrompt(in: panel)
         }
     }
 
